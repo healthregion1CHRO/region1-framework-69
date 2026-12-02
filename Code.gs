@@ -115,7 +115,7 @@ function check_(s, collection, id, data){
   if(!id) return {err:{ok:false, code:'bad_request', error:'bad request'}};
   const uid = unitOf_(collection, id);
   if(uid==null) return {err:{ok:false, code:'bad_request', error:'bad id'}};
-  if(s.role!=='admin' && provOf_(uid)!==s.prov) return {err:{ok:false, code:'permission_denied', error:'ไม่มีสิทธิ์แก้ไขหน่วยงานนี้'}};
+  if(s.role!=='admin' && provOf_(uid)!==s.prov) return {err:{ok:false, code:'permission_denied', error:'ไม่มีสิทธิ์แก้ไข ' + (UNITS[uid] ? UNITS[uid][2] + ' (จ.' + UNITS[uid][3] + ')' : 'หน่วยงานนี้') + ' — บัญชีนี้บันทึกได้เฉพาะ จ.' + (s.prov || '(ไม่ระบุ)') + ' ให้ตรวจจังหวัด/unit_id ของบัญชีในชีต Users'}};
   if(data == null || typeof data !== 'object' || Array.isArray(data)) return {err:{ok:false, code:'bad_request', error:'bad data'}};
   const json = JSON.stringify(data);
   if(json.length > MAX_DATA_CHARS) return {err:{ok:false, code:'too_large', error:'ข้อมูลมีขนาดใหญ่เกินไป'}};
@@ -149,12 +149,13 @@ function set_(s, collection, id, data){
 function setMany_(s, collection, items){
   const name = COLS_[collection]; if(!name) return {ok:false, code:'bad_request', error:'bad request'};
   if(!Array.isArray(items) || !items.length || items.length > 200) return {ok:false, code:'bad_request', error:'bad items'};
-  const checked = [];
+  const checked = [], denied = []; let denyMsg = '';
   for(let n=0; n<items.length; n++){
     const it = items[n] || {}, c = check_(s, collection, it.id, it.data);
-    if(c.err) return c.err;            // ไม่เขียนอะไรเลยถ้ามีรายการใดไม่ผ่าน
+    if(c.err){ if(c.err.code==='permission_denied'){ denied.push(String(it.id)); denyMsg = c.err.error; continue; } return c.err; }  // รูปแบบข้อมูลผิด: ไม่เขียนอะไรเลย
     checked.push({id:String(it.id), c});
   }
+  if(!checked.length) return {ok:false, code:'permission_denied', error:denyMsg};
   const lock = LockService.getScriptLock();
   if(!lock.tryLock(25000)) return {ok:false, code:'busy', error:'ระบบกำลังประมวลผลหลายรายการ กรุณาลองใหม่อีกครั้ง'};
   try{
@@ -169,5 +170,5 @@ function setMany_(s, collection, items){
     });
     if(fresh.length) sh.getRange(sh.getLastRow()+1,1,fresh.length,fresh[0].length).setValues(fresh);
   } finally { lock.releaseLock(); }
-  return {ok:true, saved:checked.length};
+  return {ok:true, saved:checked.length, denied:denied, denyMsg:denyMsg};
 }

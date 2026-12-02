@@ -524,11 +524,11 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
   const DB={ collection(col){ return {
     onSnapshot(cb,err){ listeners[col]=listeners[col]||[]; listeners[col].push({cb,err}); AUTH.then(()=>{ poll(col); setInterval(()=>poll(col),20000); }); return ()=>{}; },
     doc(id){ return { async set(data){ await AUTH; await api('set',{collection:col,id,data}); } }; },
-    async setMany(items){ await AUTH; let n=0; // ส่งเป็นชุด (รับล็อกฝั่งเซิร์ฟเวอร์ครั้งเดียวต่อชุด) ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า ให้ส่งทีละรายการแบบเรียงลำดับ
+    async setMany(items){ await AUTH; let n=0, denied=[], msg=''; // ส่งเป็นชุด (รับล็อกฝั่งเซิร์ฟเวอร์ครั้งเดียวต่อชุด) ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า ให้ส่งทีละรายการแบบเรียงลำดับ
       for(let i=0;i<items.length;i+=100){ const part=items.slice(i,i+100);
-        try{ const j=await api('setMany',{collection:col,items:part}); n+=j.saved||0; }
-        catch(e){ if(e.code==='bad_request' && e.message==='unknown action'){ for(const it of part){ await api('set',{collection:col,id:it.id,data:it.data}); n++; } } else throw e; } }
-      return n; }
+        try{ const j=await api('setMany',{collection:col,items:part}); n+=j.saved||0; if(j.denied&&j.denied.length){ denied=denied.concat(j.denied); msg=j.denyMsg||msg; } }
+        catch(e){ if(e.code==='bad_request' && e.message==='unknown action'){ for(const it of part){ try{ await api('set',{collection:col,id:it.id,data:it.data}); n++; }catch(e2){ if(e2.code==='permission_denied'){ denied.push(it.id); msg=e2.message; } else throw e2; } } } else throw e; } }
+      return {saved:n, denied, msg}; }
   }; } };
   const DL={ async save({filename,data}){ const a=document.createElement('a'); a.href=URL.createObjectURL(data); a.download=filename; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000); return {status:'saved'}; } };
   window.claude={ use: async n => n==='db'?DB : n==='downloads'?DL : null };
@@ -752,16 +752,18 @@ async function saveAll(){
     if(!DB){ DIRTY.clear(); updSaveBtn(); setSave('บันทึกในเครื่องนี้แล้ว','ok'); return; }
     const items=[...DIRTY].map(([id,data])=>({id,data}));
     if(items.length){
-      const n=await DB.collection('counts').setMany(items);
-      if(n!==items.length) throw new Error('server saved '+n+' of '+items.length);
-      items.forEach(it=>{ if(DIRTY.get(it.id)===it.data) DIRTY.delete(it.id); });   // ถ้าแก้ซ้ำระหว่างบันทึก ยังค้างเป็นรายการแก้ไข
+      const r=await DB.collection('counts').setMany(items), bad=new Set(r.denied);
+      if(r.saved+bad.size!==items.length) throw new Error('server saved '+r.saved+' of '+items.length);
+      items.forEach(it=>{ if(!bad.has(it.id) && DIRTY.get(it.id)===it.data) DIRTY.delete(it.id); });
+      if(bad.size){ updSaveBtn(); setSave((r.saved?'บันทึกแล้ว '+r.saved+' รายการ แต่ ':'')+bad.size+' รายการบันทึกไม่ได้: '+r.msg,'warn'); return; }   // ถ้าแก้ซ้ำระหว่างบันทึก ยังค้างเป็นรายการแก้ไข
     }
     updSaveBtn();
     setSave(items.length ? 'บันทึกแล้ว '+items.length+' รายการ เวลา '+new Date().toLocaleTimeString('th-TH') : 'ไม่มีรายการที่แก้ไข ทุกอย่างบันทึกแล้ว','ok');
     const su=selUnit(); if(su){ const ri=R1.indexOf(su); if(CFG['u'+ri]) await saveCfg(ri, CFG['u'+ri]); }
   }catch(err){
     console.error('save failed',err);
-    setSave(err&&(err.code==='not_granted'||err.code==='permission_denied') ? 'คุณมีสิทธิ์ดูอย่างเดียว ตัวเลขที่กรอกจะไม่ถูกบันทึก'
+    setSave(err&&err.code==='permission_denied' ? err.message
+      : err&&err.code==='not_granted' ? 'คุณมีสิทธิ์ดูอย่างเดียว ตัวเลขที่กรอกจะไม่ถูกบันทึก'
       : err&&err.code==='busy' ? err.message+' (ข้อมูลที่กรอกยังอยู่)'
       : 'บันทึกไม่สำเร็จ ข้อมูลที่กรอกยังอยู่ กดปุ่ม บันทึก อีกครั้ง','warn');
   }
