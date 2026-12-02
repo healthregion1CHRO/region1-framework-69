@@ -152,7 +152,7 @@ mark{background:var(--mark);color:inherit;border-radius:2px;padding:0 1px}
 .diff.ok{color:var(--accent)} .diff.short{color:var(--m4);font-weight:600} .diff.over{color:var(--m1);font-weight:600}
 .tchips{padding:0 12px 10px;margin:0}
 .savenote{font-size:13.5px;color:var(--muted);margin:-6px 0 14px}
-.savebar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px}.savebar .savenote{margin:0}.savebtn{font:inherit;font-size:14.5px;font-weight:600;padding:7px 18px;border-radius:var(--r);border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer}.savebtn:disabled{opacity:.6;cursor:default}
+.savebar{position:sticky;top:0;z-index:20;background:var(--surface);padding:8px 0;display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 14px}.savebar .savenote{margin:0}.savebtn{font:inherit;font-size:14.5px;font-weight:600;padding:7px 18px;border-radius:var(--r);border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer}.savebtn:disabled{opacity:.6;cursor:default}
 .gbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px}.gbtn{font:inherit;font-size:13.5px;font-weight:600;padding:4px 14px;border-radius:var(--r);border:1px solid var(--accent);background:var(--surface);color:var(--accent);cursor:pointer}.gbtn[data-gact="save"]{background:var(--accent);color:var(--accent-ink)}.gbtn:disabled{opacity:.45;cursor:default}.gstat{font-size:13px;color:var(--muted)}.gstat.ok{color:var(--accent)}.gstat.warn{color:var(--m4)}.tcard.editing{outline:2px solid var(--accent);outline-offset:2px}input.num[readonly]{background:var(--sunk);cursor:default}
 .savenote.warn{color:var(--m4)} .savenote.ok{color:var(--accent)}
 /* Index */
@@ -523,7 +523,12 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
   }
   const DB={ collection(col){ return {
     onSnapshot(cb,err){ listeners[col]=listeners[col]||[]; listeners[col].push({cb,err}); AUTH.then(()=>{ poll(col); setInterval(()=>poll(col),20000); }); return ()=>{}; },
-    doc(id){ return { async set(data){ await AUTH; await api('set',{collection:col,id,data}); } }; }
+    doc(id){ return { async set(data){ await AUTH; await api('set',{collection:col,id,data}); } }; },
+    async setMany(items){ await AUTH; let n=0; // ส่งเป็นชุด (รับล็อกฝั่งเซิร์ฟเวอร์ครั้งเดียวต่อชุด) ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า ให้ส่งทีละรายการแบบเรียงลำดับ
+      for(let i=0;i<items.length;i+=100){ const part=items.slice(i,i+100);
+        try{ const j=await api('setMany',{collection:col,items:part}); n+=j.saved||0; }
+        catch(e){ if(e.code==='bad_request' && e.message==='unknown action'){ for(const it of part){ await api('set',{collection:col,id:it.id,data:it.data}); n++; } } else throw e; } }
+      return n; }
   }; } };
   const DL={ async save({filename,data}){ const a=document.createElement('a'); a.href=URL.createObjectURL(data); a.download=filename; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000); return {status:'saved'}; } };
   window.claude={ use: async n => n==='db'?DB : n==='downloads'?DL : null };
@@ -715,48 +720,10 @@ function setDiff(el,j,r){
   const d=r-j; el.textContent = d===0 ? 'ครบ' : (d<0? 'ขาด '+(-d) : 'เกิน '+d);
   el.className='diff '+(d===0?'ok':d<0?'short':'over');
 }
-const LOCKED=new Set(), DIRTY=new Set();   // groups saved+locked (default: unlocked, button says บันทึก) / keys edited but not yet saved
-function lockAll(){ document.querySelectorAll('.tcard[data-gk]').forEach(a=>LOCKED.add(a.dataset.gk)); }
+const DIRTY=new Map();   // key -> เอกสารที่แก้ไขแต่ยังไม่บันทึก (ข้ามกลุ่มงาน/หน่วยงานได้) บันทึกพร้อมกันด้วยปุ่ม "บันทึก" ปุ่มเดียว
 window.addEventListener('beforeunload', e=>{ if(DIRTY.size){ e.preventDefault(); e.returnValue=''; } });
-function syncGroupUI(){
-  const has=!!selUnit();
-  document.querySelectorAll('.tcard[data-gk]').forEach(a=>{
-    const lk=LOCKED.has(a.dataset.gk), ed=!lk; a.classList.toggle('editing',ed&&DIRTY.size>0&&[...a.querySelectorAll('.ptab input.num')].some(i=>DIRTY.has(i.dataset.k)));
-    a.querySelectorAll('.ptab input.num').forEach(i=>{ i.readOnly=!ed; });
-    const b=a.querySelector('.gbtn'); if(b){ b.dataset.gact=lk?'edit':'save'; b.textContent=lk?'แก้ไข':'บันทึก'; b.disabled=!has; }
-  });
-}
-function gStat(a,msg,cls){ const el=a&&a.querySelector('.gstat'); if(el){ el.textContent=msg; el.className='gstat '+(cls||''); } }
-async function saveGroup(a){
-  const gk=a.dataset.gk, su=selUnit(), u=U[cur], sb=a.querySelector('.gbtn');
-  if(sb) sb.disabled=true; gStat(a,'กำลังบันทึก…','');
-  const keys=new Set();
-  try{
-    try{ localStorage.setItem('moph-counts', JSON.stringify(VALS)); }catch(e){}
-    if(DB && su){
-      const jobs=[];
-      a.querySelectorAll('input.num').forEach(inp=>{
-        const k=inp.dataset.k; if(!k||!k.startsWith('u')||keys.has(k)||!VALS[k]) return;
-        const mi=+inp.dataset.mi, gi=+inp.dataset.gi; if(!u.missions[mi]||!u.missions[mi].groups[gi]) return;
-        keys.add(k);
-        jobs.push(DB.collection('counts').doc(k).set({unitId:'u'+R1.indexOf(su), unitType:su.type, unitName:su.name, province:su.prov, unit:u.short, mission:u.missions[mi].name, group:u.missions[mi].groups[gi].name, position:inp.dataset.p, j18:VALS[k].j18, real:VALS[k].real}));
-      });
-      await Promise.all(jobs);
-    }
-    keys.forEach(k=>DIRTY.delete(k)); LOCKED.add(gk); syncGroupUI();
-    gStat(a, DB?'บันทึกแล้ว '+new Date().toLocaleTimeString('th-TH'):'บันทึกในเครื่องนี้แล้ว','ok');
-    setSave(DB?'บันทึกแล้ว':'บันทึกในเครื่องนี้แล้ว','ok');
-  }catch(err){
-    gStat(a, err&&(err.code==='not_granted'||err.code==='permission_denied') ? 'คุณมีสิทธิ์ดูอย่างเดียว ไม่สามารถบันทึกได้' : 'บันทึกไม่สำเร็จ ลองอีกครั้ง','warn');
-    if(sb) sb.disabled=false;
-  }
-}
-document.addEventListener('click', e=>{
-  const b=e.target.closest&&e.target.closest('[data-gact]'); if(!b) return;
-  const a=b.closest('.tcard[data-gk]'); if(!a) return;
-  if(b.dataset.gact==='edit'){ if(!selUnit()) return; LOCKED.delete(a.dataset.gk); syncGroupUI(); gStat(a,'',''); const f=a.querySelector('.ptab input.num:not([disabled])'); if(f) f.focus(); }
-  else if(b.dataset.gact==='save') saveGroup(a);
-});
+function updSaveBtn(){ const b=document.getElementById('saveBtn'); if(b) b.textContent = DIRTY.size ? 'บันทึก ('+DIRTY.size+' รายการที่แก้ไข)' : 'บันทึก'; }
+function syncGroupUI(){ updSaveBtn(); }
 let DB=null;
 async function initDb(){
   try{ DB = await window.claude?.use?.('db'); }catch(e){ DB=null; }
@@ -765,7 +732,7 @@ async function initDb(){
     document.querySelectorAll('input.num').forEach(inp=>{ const v=VALS[inp.dataset.k]; if(v) inp.value=fmt(v[inp.dataset.f]); });
     refreshSums(); if(!$('index').hidden) renderIndex();
     setSave(ok?'ตัวเลขกรอบ ปี 69 บันทึกไว้ในเบราว์เซอร์ของเครื่องนี้เท่านั้น':'ตัวเลขกรอบ ปี 69 ยังไม่ถูกบันทึกในมุมมองนี้', ok?'':'warn'); return; }
-  setSave('บันทึกอัตโนมัติ ทุกคนที่เปิดหน้านี้เห็นตัวเลขชุดเดียวกัน', '');
+  setSave('กรอกตัวเลขแล้วกดปุ่ม บันทึก ปุ่มเดียว ทุกคนที่เปิดหน้านี้จะเห็นตัวเลขชุดเดียวกัน', '');
   DB.collection('ucfg').onSnapshot(snap=>{ let ch=false; snap.docs.forEach(d=>{ const v=d.data(); if(v){ const I=x=>Number.isInteger(x)&&x>=0; CFG[d.id]={skip:(Array.isArray(v.skip)?v.skip:[]).filter(I), add:(Array.isArray(v.add)?v.add:[]).filter(a=>a&&I(a.i)&&I(a.mi)&&I(a.gi)).map(a=>({i:a.i,mi:a.mi,gi:a.gi}))}; ch=true; } }); if(ch){ renderTree(); renderDist(); } }, ()=>{});
   DB.collection('counts').onSnapshot(snap=>{
     snap.docs.forEach(d=>{ const v=d.data(); if(v && !DIRTY.has(d.id)){ const n=x=>(x==null||x===''||!isFinite(Number(x)))?null:Number(x); VALS[d.id]={j18:n(v.j18), real:n(v.real)}; } });
@@ -782,25 +749,28 @@ async function saveAll(){
     if(ae && ae.matches && ae.matches('input.num')) ae.dispatchEvent(new Event('change',{bubbles:true}));
     await new Promise(r=>setTimeout(r,0));
     try{ localStorage.setItem('moph-counts', JSON.stringify(VALS)); }catch(e){}
-    if(!DB){ DIRTY.clear(); lockAll(); syncGroupUI(); setSave('บันทึกในเครื่องนี้แล้ว','ok'); return; }
-    const su=selUnit(), u=U[cur], seen=new Set(), jobs=[];
-    document.querySelectorAll('input.num').forEach(inp=>{
-      const k=inp.dataset.k; if(!su||!k||!k.startsWith('u')||seen.has(k)||!VALS[k]) return;
-      const mi=+inp.dataset.mi, gi=+inp.dataset.gi; if(!u.missions[mi]||!u.missions[mi].groups[gi]) return;
-      seen.add(k);
-      jobs.push(DB.collection('counts').doc(k).set({unitId:'u'+R1.indexOf(su), unitType:su.type, unitName:su.name, province:su.prov, unit:u.short, mission:u.missions[mi].name, group:u.missions[mi].groups[gi].name, position:inp.dataset.p, j18:VALS[k].j18, real:VALS[k].real}));
-    });
-    await Promise.all(jobs);
-    if(su){ const ri=R1.indexOf(su); if(CFG['u'+ri]) await saveCfg(ri, CFG['u'+ri]); }
-    DIRTY.clear(); lockAll(); syncGroupUI();
-    setSave('บันทึกแล้ว '+new Date().toLocaleTimeString('th-TH'),'ok');
-  }catch(err){ setSave(err&&(err.code==='not_granted'||err.code==='permission_denied') ? 'คุณมีสิทธิ์ดูอย่างเดียว ตัวเลขที่กรอกจะไม่ถูกบันทึก' : 'บันทึกไม่สำเร็จ ลองอีกครั้ง','warn'); }
+    if(!DB){ DIRTY.clear(); updSaveBtn(); setSave('บันทึกในเครื่องนี้แล้ว','ok'); return; }
+    const items=[...DIRTY].map(([id,data])=>({id,data}));
+    if(items.length){
+      const n=await DB.collection('counts').setMany(items);
+      if(n!==items.length) throw new Error('server saved '+n+' of '+items.length);
+      items.forEach(it=>{ if(DIRTY.get(it.id)===it.data) DIRTY.delete(it.id); });   // ถ้าแก้ซ้ำระหว่างบันทึก ยังค้างเป็นรายการแก้ไข
+    }
+    updSaveBtn();
+    setSave(items.length ? 'บันทึกแล้ว '+items.length+' รายการ เวลา '+new Date().toLocaleTimeString('th-TH') : 'ไม่มีรายการที่แก้ไข ทุกอย่างบันทึกแล้ว','ok');
+    const su=selUnit(); if(su){ const ri=R1.indexOf(su); if(CFG['u'+ri]) await saveCfg(ri, CFG['u'+ri]); }
+  }catch(err){
+    console.error('save failed',err);
+    setSave(err&&(err.code==='not_granted'||err.code==='permission_denied') ? 'คุณมีสิทธิ์ดูอย่างเดียว ตัวเลขที่กรอกจะไม่ถูกบันทึก'
+      : err&&err.code==='busy' ? err.message+' (ข้อมูลที่กรอกยังอยู่)'
+      : 'บันทึกไม่สำเร็จ ข้อมูลที่กรอกยังอยู่ กดปุ่ม บันทึก อีกครั้ง','warn');
+  }
   finally{ if(btn) btn.disabled=false; }
 }
 document.getElementById('saveBtn').addEventListener('click', saveAll);
 function setSave(msg,cls){ const el=document.getElementById('saveNote'); if(el){ el.textContent=msg; el.className='savenote '+cls; } }
 document.addEventListener('input', e=>{ if(e.target.matches('input.num')) refreshSums(); });
-document.addEventListener('change', async e=>{
+document.addEventListener('change', e=>{
   const inp=e.target; if(!inp.matches('input.num')) return;
   const k=inp.dataset.k, f=inp.dataset.f, v=num(inp.value);
   if(v!==null && v<0){ inp.value=''; refreshSums(); return; }
@@ -809,14 +779,11 @@ document.addEventListener('change', async e=>{
   document.querySelectorAll(`input.num[data-k="${k}"][data-f="${f}"]`).forEach(o=>{ if(o!==inp) o.value=fmt(v); }); renderPickerSum(); updateDist(); updatePosSum();
   refreshSums();
   if(!k.startsWith('u')) return;
-  if(!LOCKED.has(cur+'_'+inp.dataset.mi+'_'+inp.dataset.gi)){ DIRTY.add(k); setSave('มีการแก้ไขที่ยังไม่บันทึก กดปุ่ม บันทึก ของกลุ่มงาน','warn'); return; }
   if(!DB){ try{ localStorage.setItem('moph-counts', JSON.stringify(VALS)); setSave('บันทึกในเครื่องนี้แล้ว','ok'); }catch(err){} return; }
   const u=U[cur], mi=+inp.dataset.mi, gi=+inp.dataset.gi, su=selUnit();
-  if(!su) return;
-  try{
-    await DB.collection('counts').doc(k).set({unitId:'u'+R1.indexOf(su), unitType:su.type, unitName:su.name, province:su.prov, unit:u.short, mission:u.missions[mi].name, group:u.missions[mi].groups[gi].name, position:inp.dataset.p, j18:VALS[k].j18, real:VALS[k].real});
-    setSave('บันทึกแล้ว','ok');
-  }catch(err){ setSave(err&&err.code==='not_granted'||err&&err.code==='permission_denied' ? 'คุณมีสิทธิ์ดูอย่างเดียว ตัวเลขที่กรอกจะไม่ถูกบันทึก' : 'บันทึกไม่สำเร็จ ลองกรอกใหม่อีกครั้ง','warn'); }
+  if(!su||!u.missions[mi]||!u.missions[mi].groups[gi]) return;
+  DIRTY.set(k,{unitId:'u'+R1.indexOf(su), unitType:su.type, unitName:su.name, province:su.prov, unit:u.short, mission:u.missions[mi].name, group:u.missions[mi].groups[gi].name, position:inp.dataset.p, j18:VALS[k].j18, real:VALS[k].real});
+  updSaveBtn(); setSave('มีการแก้ไขที่ยังไม่บันทึก กดปุ่ม บันทึก (ปุ่มเดียว ด้านบน) เพื่อบันทึกทั้งหมด','warn');
 });
 
 function renderTree(){
@@ -825,7 +792,7 @@ function renderTree(){
     const gs=m.groups.filter(g=>!ql || gText(g).includes(ql) || m.name.toLowerCase().includes(ql));
     if(!gs.length && ql) return; any=true;
     h+=`<section class="osec" style="--mc:${mc(mi)}"><h3>${hl(m.name)}</h3><p class="mdesc">${gs.length} กลุ่มงาน</p><div class="tstack">`;
-    gs.forEach(g=>{ const gi=m.groups.indexOf(g); h+=`<article class="tcard" id="g-${KEYS[cur]}-${mi}-${gi}" data-gk="${cur}_${mi}_${gi}" data-mi="${mi}" data-gi="${gi}"><div class="gbar"><button type="button" class="gbtn" data-gact="save">บันทึก</button><span class="gstat" aria-live="polite"></span></div>${groupTree(g,mi,gi)}</article>`; });
+    gs.forEach(g=>{ const gi=m.groups.indexOf(g); h+=`<article class="tcard" id="g-${KEYS[cur]}-${mi}-${gi}" data-gk="${cur}_${mi}_${gi}" data-mi="${mi}" data-gi="${gi}">${groupTree(g,mi,gi)}</article>`; });
     h+=`</div></section>`;
   });
   h+='</div>';
@@ -1379,7 +1346,7 @@ function renderPicker(){
     <div class="pk-s" id="pkSum" aria-live="polite"></div>`;
   $('pkType').onchange=e=>{ f.type=e.target.value; f.prov=''; renderPicker(); renderSum(); };
   $('pkProv').onchange=e=>{ f.prov=e.target.value; renderPicker(); renderSum(); };
-  $('pkUnit').onchange=e=>{ const v=e.target.value; if(v==='') delete SEL[cur]; else SEL[cur]=+v; LOCKED.clear(); DIRTY.clear(); saveSel(); render(); };
+  $('pkUnit').onchange=e=>{ const v=e.target.value; if(v==='') delete SEL[cur]; else SEL[cur]=+v; saveSel(); render(); };
   renderPickerSum(); renderPdfBar();
   if(window.__LOCK){ ['pkProv'].forEach(id=>{ const e=document.getElementById(id); if(e) e.disabled=true; }); }
 }
@@ -1390,7 +1357,7 @@ function renderPickerSum(){
   el.className='pk-s';
   el.innerHTML=`<b>${esc(su.name)}</b> ${esc(su.prov)}${su.level?' ระดับ '+esc(su.level):''}<br>กรอบ ปี 69 <b>${fmtN(su.tot)}</b>${t?` กรอกรายสายงานแล้ว <b>${fmtN(t.j)}</b>`:''}`;
 }
-function pickRow(tr){ SEL[cur]=+tr.dataset.ri; LOCKED.clear(); DIRTY.clear(); saveSel(); render(); setView('tree'); window.scrollTo({top:$('unit').offsetTop-8}); }
+function pickRow(tr){ SEL[cur]=+tr.dataset.ri; saveSel(); render(); setView('tree'); window.scrollTo({top:$('unit').offsetTop-8}); }
 document.addEventListener('click',e=>{ const tr=e.target.closest('#unitsView tr.pick'); if(tr) pickRow(tr); });
 document.addEventListener('keydown',e=>{ if(e.key!=='Enter') return; const tr=e.target.closest&&e.target.closest('#unitsView tr.pick'); if(tr) pickRow(tr); });
 

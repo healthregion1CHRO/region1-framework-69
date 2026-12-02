@@ -67,6 +67,7 @@ function doPost(e){
     if(req.action === 'logout'){ CacheService.getScriptCache().remove('t_'+req.token); return out_({ok:true}); }
     if(req.action === 'list')   return out_(list_(s, req.collection));
     if(req.action === 'set')    return out_(set_(s, req.collection, req.id, req.data));
+    if(req.action === 'setMany') return out_(setMany_(s, req.collection, req.items));
     return out_({ok:false, code:'bad_request', error:'unknown action'});
   }catch(err){ log_('-', 'error', String(err)); return out_({ok:false, code:'error', error:'เกิดข้อผิดพลาดในระบบ'}); }
 }
@@ -109,29 +110,64 @@ function list_(s, collection){
   return {ok:true, docs};
 }
 
-function set_(s, collection, id, data){
-  const name = COLS_[collection]; if(!name || !id) return {ok:false, code:'bad_request', error:'bad request'};
+/** ตรวจสอบสิทธิ์+รูปแบบข้อมูลของเอกสารหนึ่งรายการ คืน {err} หรือ {uid,json,j18} */
+function check_(s, collection, id, data){
+  if(!id) return {err:{ok:false, code:'bad_request', error:'bad request'}};
   const uid = unitOf_(collection, id);
-  if(uid==null) return {ok:false, code:'bad_request', error:'bad id'};
-  if(s.role!=='admin' && provOf_(uid)!==s.prov) return {ok:false, code:'permission_denied', error:'ไม่มีสิทธิ์แก้ไขหน่วยงานนี้'};
-  if(data == null || typeof data !== 'object' || Array.isArray(data)) return {ok:false, code:'bad_request', error:'bad data'};
+  if(uid==null) return {err:{ok:false, code:'bad_request', error:'bad id'}};
+  if(s.role!=='admin' && provOf_(uid)!==s.prov) return {err:{ok:false, code:'permission_denied', error:'ไม่มีสิทธิ์แก้ไขหน่วยงานนี้'}};
+  if(data == null || typeof data !== 'object' || Array.isArray(data)) return {err:{ok:false, code:'bad_request', error:'bad data'}};
   const json = JSON.stringify(data);
-  if(json.length > MAX_DATA_CHARS) return {ok:false, code:'too_large', error:'ข้อมูลมีขนาดใหญ่เกินไป'};
+  if(json.length > MAX_DATA_CHARS) return {err:{ok:false, code:'too_large', error:'ข้อมูลมีขนาดใหญ่เกินไป'}};
   const numOrNull = x => x == null || x === '' || (typeof x === 'number' && isFinite(x));
   const isInt = x => typeof x === 'number' && isFinite(x) && x >= 0 && Math.floor(x) === x;
-  if(collection === 'counts' && !(numOrNull(data.j18) && numOrNull(data.real))) return {ok:false, code:'bad_request', error:'ค่าตัวเลขไม่ถูกต้อง'};
+  if(collection === 'counts' && !(numOrNull(data.j18) && numOrNull(data.real))) return {err:{ok:false, code:'bad_request', error:'ค่าตัวเลขไม่ถูกต้อง'}};
   if(collection === 'ucfg' && !((data.skip == null || (Array.isArray(data.skip) && data.skip.every(isInt))) &&
      (data.add == null || (Array.isArray(data.add) && data.add.every(a => a && isInt(a.i) && isInt(a.mi) && isInt(a.gi))))))
-    return {ok:false, code:'bad_request', error:'รูปแบบการตั้งค่าไม่ถูกต้อง'};
+    return {err:{ok:false, code:'bad_request', error:'รูปแบบการตั้งค่าไม่ถูกต้อง'}};
   const j18 = (data.j18 != null && isFinite(Number(data.j18))) ? Number(data.j18) : '';
-  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  return {uid, json, j18};
+}
+function rowOf_(collection, s, id, c, now){
+  return collection==='counts' ? [id, c.json, c.uid, c.j18, safe_(s.username), now] : [id, c.json, c.uid, safe_(s.username), now];
+}
+
+function set_(s, collection, id, data){
+  const name = COLS_[collection]; if(!name) return {ok:false, code:'bad_request', error:'bad request'};
+  const c = check_(s, collection, id, data); if(c.err) return c.err;
+  const lock = LockService.getScriptLock();
+  if(!lock.tryLock(25000)) return {ok:false, code:'busy', error:'ระบบกำลังประมวลผลหลายรายการ กรุณาลองใหม่อีกครั้ง'};
   try{
-    const sh = sheet_(name), now = new Date();
+    const sh = sheet_(name), row = rowOf_(collection, s, id, c, new Date());
     const f = sh.getRange('A:A').createTextFinder(id).matchEntireCell(true).findNext();
-    const row = collection==='counts'
-      ? [id, json, uid, j18, safe_(s.username), now]
-      : [id, json, uid, safe_(s.username), now];
     if(f) sh.getRange(f.getRow(),1,1,row.length).setValues([row]); else sh.appendRow(row);
   } finally { lock.releaseLock(); }
   return {ok:true};
+}
+
+/** บันทึกหลายรายการในคำขอเดียว (รับล็อกครั้งเดียว อ่านคอลัมน์ id ครั้งเดียว) items = [{id, data}] */
+function setMany_(s, collection, items){
+  const name = COLS_[collection]; if(!name) return {ok:false, code:'bad_request', error:'bad request'};
+  if(!Array.isArray(items) || !items.length || items.length > 200) return {ok:false, code:'bad_request', error:'bad items'};
+  const checked = [];
+  for(let n=0; n<items.length; n++){
+    const it = items[n] || {}, c = check_(s, collection, it.id, it.data);
+    if(c.err) return c.err;            // ไม่เขียนอะไรเลยถ้ามีรายการใดไม่ผ่าน
+    checked.push({id:String(it.id), c});
+  }
+  const lock = LockService.getScriptLock();
+  if(!lock.tryLock(25000)) return {ok:false, code:'busy', error:'ระบบกำลังประมวลผลหลายรายการ กรุณาลองใหม่อีกครั้ง'};
+  try{
+    const sh = sheet_(name), now = new Date(), last = sh.getLastRow();
+    const pos = {};
+    if(last >= 2){ const ids = sh.getRange(2,1,last-1,1).getValues(); for(let r=0; r<ids.length; r++) pos[String(ids[r][0])] = r+2; }
+    const fresh = [], seen = {};
+    checked.forEach(x => {
+      const row = rowOf_(collection, s, x.id, x.c, now);
+      if(pos[x.id]) sh.getRange(pos[x.id],1,1,row.length).setValues([row]);
+      else if(!seen[x.id]){ seen[x.id] = 1; fresh.push(row); }
+    });
+    if(fresh.length) sh.getRange(sh.getLastRow()+1,1,fresh.length,fresh[0].length).setValues(fresh);
+  } finally { lock.releaseLock(); }
+  return {ok:true, saved:checked.length};
 }
