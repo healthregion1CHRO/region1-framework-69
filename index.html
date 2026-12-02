@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style></head><body>
+<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light}body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>โครงสร้างหน่วยงาน เขตสุขภาพที่ 1</title>
 
@@ -398,6 +398,7 @@ input.num:disabled{background:var(--sunk);cursor:not-allowed}
 @media (max-width:760px){.picker{grid-template-columns:1fr 1fr}.picker label.pk-n,.picker .pk-s{grid-column:1/-1}}
 @media (max-width:560px){.seg{display:grid;grid-template-columns:1fr 1fr;width:100%}.seg button{padding:8px 6px}}
 </style>
+</head><body>
 
 <div class="wrap">
   <header class="doc">
@@ -514,7 +515,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
   let SESSION=null, authResolve; const AUTH=new Promise(r=>authResolve=r);
   async function api(action, payload){
     const res=await fetch(API_URL,{method:'POST',body:JSON.stringify(Object.assign({action, token:SESSION&&SESSION.token},payload||{}))});
-    const j=await res.json(); if(!j.ok){ const e=new Error(j.error||'error'); e.code=j.code||'error'; if(e.code==='auth'){ sessionStorage.removeItem('r1-session'); location.reload(); } throw e; } return j;
+    const j=await res.json(); if(!j.ok){ const e=new Error(j.error||'error'); e.code=j.code||'error'; if(e.code==='auth'){ sessionStorage.removeItem('r1-session'); const ov=document.getElementById('loginOv'), er=document.getElementById('lgErr'); if(ov) ov.hidden=false; if(er) er.textContent='หมดเวลาเข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่ (ตัวเลขที่กรอกไว้ยังอยู่ แล้วกดบันทึกอีกครั้ง)'; } throw e; } return j;
   }
   const listeners={counts:[],ucfg:[]};
   async function poll(col){
@@ -534,6 +535,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
   window.claude={ use: async n => n==='db'?DB : n==='downloads'?DL : null };
   function applyRole(){
     const app=window.__app; if(!app||!SESSION) return;
+    const old=document.getElementById('whoBar'); if(old) old.remove();
     const bar=document.createElement('div'); bar.id='whoBar';
     bar.innerHTML=`<span>ผู้ใช้: <b></b> · <span class="r"></span></span><button type="button" id="lgOut">ออกจากระบบ</button>`;
     bar.querySelector('b').textContent=SESSION.name||SESSION.username;
@@ -545,7 +547,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
       window.__LOCK={prov:u.prov}; document.querySelectorAll('#tabs .tab-r:not(#tabEntered), #tabs .tab-idx').forEach(b=>b.style.display='none'); app.UTYPES.forEach((_,i)=>{ app.PKF[i]={type:'',prov:u.prov}; }); app.SEL[ti]=ri; app.saveSel(); app.select(ti,true); app.setView('tree');
     }
   }
-  function done(s){ SESSION=s; window.__SESSION=s; sessionStorage.setItem('r1-session',JSON.stringify(s)); document.getElementById('loginOv').hidden=true; authResolve(); applyRole(); }
+  function done(s){ if(SESSION && SESSION.username!==s.username){ sessionStorage.setItem('r1-session',JSON.stringify(s)); location.reload(); return; } SESSION=s; window.__SESSION=s; sessionStorage.setItem('r1-session',JSON.stringify(s)); document.getElementById('loginOv').hidden=true; authResolve(); applyRole(); }
   document.addEventListener('DOMContentLoaded',()=>{
     if(API_URL.startsWith('PASTE')){ document.getElementById('lgErr').textContent='ยังไม่ได้ตั้งค่า API_URL ในไฟล์ index.html'; }
     try{ const s=JSON.parse(sessionStorage.getItem('r1-session')||'null'); if(s&&s.token){ setTimeout(()=>done(s),0); } }catch(e){}
