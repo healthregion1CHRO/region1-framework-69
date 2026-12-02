@@ -524,11 +524,11 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
   const DB={ collection(col){ return {
     onSnapshot(cb,err){ listeners[col]=listeners[col]||[]; listeners[col].push({cb,err}); AUTH.then(()=>{ poll(col); setInterval(()=>poll(col),20000); }); return ()=>{}; },
     doc(id){ return { async set(data){ await AUTH; await api('set',{collection:col,id,data}); } }; },
-    async setMany(items){ await AUTH; let n=0, denied=[], msg=''; // ส่งเป็นชุด (รับล็อกฝั่งเซิร์ฟเวอร์ครั้งเดียวต่อชุด) ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า ให้ส่งทีละรายการแบบเรียงลำดับ
+    async setMany(items){ await AUTH; let n=0, denied=[], msg='', legacy=false; // ส่งเป็นชุด (รับล็อกฝั่งเซิร์ฟเวอร์ครั้งเดียวต่อชุด) ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า ให้ส่งทีละรายการแบบเรียงลำดับ
       for(let i=0;i<items.length;i+=100){ const part=items.slice(i,i+100);
         try{ const j=await api('setMany',{collection:col,items:part}); n+=j.saved||0; if(j.denied&&j.denied.length){ denied=denied.concat(j.denied); msg=j.denyMsg||msg; } }
-        catch(e){ if(e.code==='bad_request' && e.message==='unknown action'){ for(const it of part){ try{ await api('set',{collection:col,id:it.id,data:it.data}); n++; }catch(e2){ if(e2.code==='permission_denied'){ denied.push(it.id); msg=e2.message; } else throw e2; } } } else throw e; } }
-      return {saved:n, denied, msg}; }
+        catch(e){ if(e.code==='bad_request' && e.message==='unknown action'){ legacy=true; for(const it of part){ try{ await api('set',{collection:col,id:it.id,data:it.data}); n++; }catch(e2){ if(e2.code==='permission_denied'){ denied.push(it.id); msg=e2.message; } else throw e2; } } } else throw e; } }
+      return {saved:n, denied, msg, legacy}; }
   }; } };
   const DL={ async save({filename,data}){ const a=document.createElement('a'); a.href=URL.createObjectURL(data); a.download=filename; document.body.appendChild(a); a.click(); setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},2000); return {status:'saved'}; } };
   window.claude={ use: async n => n==='db'?DB : n==='downloads'?DL : null };
@@ -545,7 +545,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
       window.__LOCK={prov:u.prov}; document.querySelectorAll('#tabs .tab-r:not(#tabEntered), #tabs .tab-idx').forEach(b=>b.style.display='none'); app.UTYPES.forEach((_,i)=>{ app.PKF[i]={type:'',prov:u.prov}; }); app.SEL[ti]=ri; app.saveSel(); app.select(ti,true); app.setView('tree');
     }
   }
-  function done(s){ SESSION=s; sessionStorage.setItem('r1-session',JSON.stringify(s)); document.getElementById('loginOv').hidden=true; authResolve(); applyRole(); }
+  function done(s){ SESSION=s; window.__SESSION=s; sessionStorage.setItem('r1-session',JSON.stringify(s)); document.getElementById('loginOv').hidden=true; authResolve(); applyRole(); }
   document.addEventListener('DOMContentLoaded',()=>{
     if(API_URL.startsWith('PASTE')){ document.getElementById('lgErr').textContent='ยังไม่ได้ตั้งค่า API_URL ในไฟล์ index.html'; }
     try{ const s=JSON.parse(sessionStorage.getItem('r1-session')||'null'); if(s&&s.token){ setTimeout(()=>done(s),0); } }catch(e){}
@@ -750,15 +750,18 @@ async function saveAll(){
     await new Promise(r=>setTimeout(r,0));
     try{ localStorage.setItem('moph-counts', JSON.stringify(VALS)); }catch(e){}
     if(!DB){ DIRTY.clear(); updSaveBtn(); setSave('บันทึกในเครื่องนี้แล้ว','ok'); return; }
-    const items=[...DIRTY].map(([id,data])=>({id,data}));
+    const all=[...DIRTY].map(([id,data])=>({id,data})), S=window.__SESSION, mine=(S&&S.role!=='admin'&&S.prov)?S.prov:null;
+    const blocked=mine?all.filter(it=>it.data.province!==mine):[], items=all.filter(it=>!blocked.includes(it));
+    const blockMsg=blocked.length?(blocked.length+' รายการไม่ได้บันทึก: เป็นของ '+[...new Set(blocked.map(it=>it.data.unitName+' (จ.'+it.data.province+')'))].slice(0,3).join(', ')+' แต่บัญชีนี้ ('+(S.unitName||S.name||S.username)+') มีสิทธิ์เฉพาะ จ.'+mine):'';
+    if(!items.length && blocked.length){ updSaveBtn(); setSave(blockMsg,'warn'); return; }
     if(items.length){
       const r=await DB.collection('counts').setMany(items), bad=new Set(r.denied);
       if(r.saved+bad.size!==items.length) throw new Error('server saved '+r.saved+' of '+items.length);
       items.forEach(it=>{ if(!bad.has(it.id) && DIRTY.get(it.id)===it.data) DIRTY.delete(it.id); });
-      if(bad.size){ updSaveBtn(); setSave((r.saved?'บันทึกแล้ว '+r.saved+' รายการ แต่ ':'')+bad.size+' รายการบันทึกไม่ได้: '+r.msg,'warn'); return; }   // ถ้าแก้ซ้ำระหว่างบันทึก ยังค้างเป็นรายการแก้ไข
+      if(bad.size){ updSaveBtn(); setSave((r.saved?'บันทึกแล้ว '+r.saved+' รายการ แต่ ':'')+bad.size+' รายการบันทึกไม่ได้: '+r.msg+(r.legacy?' [เซิร์ฟเวอร์ Apps Script ยังเป็นรุ่นเก่า ต้อง Deploy Code.gs ใหม่ แล้วลองอีกครั้ง]':'')+(blockMsg?' · '+blockMsg:''),'warn'); return; }   // ถ้าแก้ซ้ำระหว่างบันทึก ยังค้างเป็นรายการแก้ไข
     }
     updSaveBtn();
-    setSave(items.length ? 'บันทึกแล้ว '+items.length+' รายการ เวลา '+new Date().toLocaleTimeString('th-TH') : 'ไม่มีรายการที่แก้ไข ทุกอย่างบันทึกแล้ว','ok');
+    if(blockMsg) setSave((items.length?'บันทึกแล้ว '+items.length+' รายการ แต่ ':'')+blockMsg,'warn'); else setSave(items.length ? 'บันทึกแล้ว '+items.length+' รายการ เวลา '+new Date().toLocaleTimeString('th-TH') : 'ไม่มีรายการที่แก้ไข ทุกอย่างบันทึกแล้ว','ok');
     const su=selUnit(); if(su){ const ri=R1.indexOf(su); if(CFG['u'+ri]) await saveCfg(ri, CFG['u'+ri]); }
   }catch(err){
     console.error('save failed',err);
