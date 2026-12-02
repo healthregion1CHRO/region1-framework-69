@@ -542,7 +542,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
     document.getElementById('lgOut').onclick=async()=>{ try{ await api('logout'); }catch(e){} sessionStorage.removeItem('r1-session'); location.reload(); };
     if(SESSION.role!=='admin' && SESSION.unitId!=null){
       const ri=SESSION.unitId, u=app.R1[ri]; const ti=app.UTYPES.findIndex(t=>t.includes(u.type));
-      window.__LOCK={prov:u.prov}; document.querySelectorAll('#tabs .tab-r, #tabs .tab-idx').forEach(b=>b.style.display='none'); app.UTYPES.forEach((_,i)=>{ app.PKF[i]={type:'',prov:u.prov}; }); app.SEL[ti]=ri; app.saveSel(); app.select(ti,true); app.setView('tree');
+      window.__LOCK={prov:u.prov}; document.querySelectorAll('#tabs .tab-r:not(#tabEntered), #tabs .tab-idx').forEach(b=>b.style.display='none'); app.UTYPES.forEach((_,i)=>{ app.PKF[i]={type:'',prov:u.prov}; }); app.SEL[ti]=ri; app.saveSel(); app.select(ti,true); app.setView('tree');
     }
   }
   function done(s){ SESSION=s; sessionStorage.setItem('r1-session',JSON.stringify(s)); document.getElementById('loginOv').hidden=true; authResolve(); applyRole(); }
@@ -1293,20 +1293,21 @@ function enteredRows(){
 }
 const ENST={none:['ยังไม่กรอก',''],short:['ขาด','x'],over:['เกิน','x'],ok:['ครบ','t']};
 function renderEntered(){
+  if(window.__LOCK) enProv=window.__LOCK.prov;   // ผู้ใช้ระดับหน่วยงานเห็นเฉพาะจังหวัดของตัวเอง
   const all=enteredRows();
   const rows=all.filter(r=>(!enProv||r.u.prov===enProv)&&(!enType||r.u.type===enType)&&(!enStat||r.st===enStat));
   const base=all.filter(r=>(!enProv||r.u.prov===enProv)&&(!enType||r.u.type===enType));
   const cnt=k=>base.filter(r=>r.st===k).length, sum=(l,f)=>l.reduce((a,r)=>a+(f(r)||0),0);
   rows.sort((a,b)=>({short:0,over:1,ok:2,none:3}[a.st]-{short:0,over:1,ok:2,none:3}[b.st]) || (a.u.prov||'').localeCompare(b.u.prov||'','th') || a.u.name.localeCompare(b.u.name,'th'));
   const types=[...new Set(R1.map(u=>u.type))];
-  let h=`<div class="unit-head"><h2>สถานะการกรอก กรอบ ปี 69</h2><div class="stats"><span><b>${fmtN(base.length-cnt('none'))}</b>/ ${fmtN(base.length)} แห่งที่เริ่มกรอก</span></div></div>
+  let h=`<div class="unit-head"><h2>สถานะการกรอก กรอบ ปี 69${window.__LOCK?' · จ.'+esc(window.__LOCK.prov):''}</h2><div class="stats"><span><b>${fmtN(base.length-cnt('none'))}</b>/ ${fmtN(base.length)} แห่งที่เริ่มกรอก</span></div></div>
   <div class="sum-cards ov-cards">
     <div class="sc tot"><b>${fmtD(sum(base,r=>r.got))}</b><span>กรอกแล้วรวม (จากกรอบ ${fmtD(sum(base,r=>r.need))})</span></div>
     <div class="sc" style="--c:var(--accent)"><b>${fmtN(cnt('ok'))}</b><span>ครบตามกรอบ</span></div>
     <div class="sc" style="--c:#c0392b"><b>${fmtN(cnt('short'))}</b><span>กรอกแล้วแต่ยังขาด</span></div>
     <div class="sc" style="--c:#c0392b"><b>${fmtN(cnt('over'))}</b><span>กรอกเกินกรอบ</span></div>
     <div class="sc" style="--c:var(--muted)"><b>${fmtN(cnt('none'))}</b><span>ยังไม่กรอก</span></div></div>
-  <div class="uctl"><label for="enp">จังหวัด</label><select id="enp"><option value="">ทุกจังหวัด</option>${PROVS.map(p=>`<option ${p===enProv?'selected':''}>${esc(p)}</option>`).join('')}</select>
+  <div class="uctl"><label for="enp">จังหวัด</label><select id="enp"${window.__LOCK?' disabled':''}>${window.__LOCK?'':'<option value="">ทุกจังหวัด</option>'}${(window.__LOCK?[window.__LOCK.prov]:PROVS).map(p=>`<option ${p===enProv?'selected':''}>${esc(p)}</option>`).join('')}</select>
     <label for="ent">ประเภท</label><select id="ent"><option value="">ทุกประเภท</option>${types.map(t=>`<option value="${esc(t)}" ${t===enType?'selected':''}>${esc(t==='สำนักงานเขต'?'สนง.เขตสุขภาพ':t)}</option>`).join('')}</select>
     <label for="ens">สถานะ</label><select id="ens"><option value="">ทุกสถานะ</option>${Object.entries(ENST).map(([k,v])=>`<option value="${k}" ${k===enStat?'selected':''}>${v[0]} (${cnt(k)})</option>`).join('')}</select></div>
   <div class="tblw ov-w"><table class="utab pstab entab"><thead><tr><th>หน่วยงาน</th><th>ประเภท</th><th>จังหวัด</th><th>ระดับ</th><th>Active bed</th><th class="r f">กรอบ ปี 69</th><th class="r">ไม่ต้องลง</th><th class="r s">กรอกแล้ว</th><th>ความคืบหน้า</th><th class="c">สถานะ</th></tr></thead><tbody>`;
