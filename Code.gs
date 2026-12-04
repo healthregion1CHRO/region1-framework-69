@@ -57,7 +57,8 @@ function out_(obj){ return ContentService.createTextOutput(JSON.stringify(obj)).
 function safe_(v){ let t = String(v == null ? '' : v).slice(0, 200); return /^[=+\-@\t\r]/.test(t) ? "'" + t : t; }
 function log_(user, act, detail){ try{ sheet_('Log').appendRow([new Date(), safe_(user), act, safe_(detail)]); }catch(e){} }
 
-function doGet(){ return out_({ok:true, service:'region1-framework-69'}); }
+const VERSION = '2026-12-04-setMany'; // เปลี่ยนเลขนี้ทุกครั้งที่แก้ Code.gs เพื่อตรวจว่า Deploy ถึงแล้ว
+function doGet(){ return out_({ok:true, service:'region1-framework-69', version:VERSION, setMany:true}); }
 
 function doPost(e){
   try{
