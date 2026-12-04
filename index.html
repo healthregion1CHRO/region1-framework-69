@@ -745,7 +745,13 @@ async function initDb(){
     refreshSums(); if(!$('index').hidden) renderIndex(); renderPickerSum(); if(view==='units') renderUnits(); updateDist(); updatePosSum(); if(!$('overall').hidden) renderOverall(); if(!$('entered').hidden) renderEntered();
   }, ()=>setSave('เชื่อมต่อที่เก็บข้อมูลไม่ได้ ลองเปิดหน้าใหม่อีกครั้ง','warn'));
 }
+let SAVING=false, SAVE_AGAIN=false, AUTO_T=null;
+function autoSave(ms){ clearTimeout(AUTO_T); AUTO_T=setTimeout(()=>{ if(DIRTY.size) saveAll(); }, ms==null?1500:ms); }   // บันทึกอัตโนมัติหลังหยุดกรอก
+window.addEventListener('pagehide', ()=>{ if(DIRTY.size) saveAll(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden' && DIRTY.size) saveAll(); });
 async function saveAll(){
+  if(SAVING){ SAVE_AGAIN=true; return; }
+  SAVING=true; clearTimeout(AUTO_T);
   const btn=document.getElementById('saveBtn'); if(btn) btn.disabled=true;
   try{
     const ae=document.activeElement; // commit the field currently being edited
@@ -777,7 +783,7 @@ async function saveAll(){
       : err&&err.code==='busy' ? err.message+' (ข้อมูลที่กรอกยังอยู่)'
       : 'บันทึกไม่สำเร็จ ข้อมูลที่กรอกยังอยู่ กดปุ่ม บันทึก อีกครั้ง','warn');
   }
-  finally{ if(btn) btn.disabled=false; }
+  finally{ if(btn) btn.disabled=false; SAVING=false; if(SAVE_AGAIN){ SAVE_AGAIN=false; if(DIRTY.size) autoSave(300); } }
 }
 document.getElementById('saveBtn').addEventListener('click', saveAll);
 function setSave(msg,cls){ const el=document.getElementById('saveNote'); if(el){ el.textContent=msg; el.className='savenote '+cls; } }
@@ -795,7 +801,7 @@ document.addEventListener('change', e=>{
   const u=U[cur], mi=+inp.dataset.mi, gi=+inp.dataset.gi, su=selUnit();
   if(!su||!u.missions[mi]||!u.missions[mi].groups[gi]) return;
   DIRTY.set(k,{unitId:'u'+R1.indexOf(su), unitType:su.type, unitName:su.name, province:su.prov, unit:u.short, mission:u.missions[mi].name, group:u.missions[mi].groups[gi].name, position:inp.dataset.p, j18:VALS[k].j18, real:VALS[k].real});
-  updSaveBtn(); setSave('มีการแก้ไขที่ยังไม่บันทึก กดปุ่ม บันทึก (ปุ่มเดียว ด้านบน) เพื่อบันทึกทั้งหมด','warn');
+  updSaveBtn(); setSave('กำลังบันทึกอัตโนมัติ… (หยุดกรอกสักครู่ ระบบจะบันทึกให้เอง)','warn'); autoSave();
 });
 
 function renderTree(){
