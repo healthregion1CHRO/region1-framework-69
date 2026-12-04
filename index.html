@@ -525,6 +525,7 @@ const API_URL = 'https://script.google.com/macros/s/AKfycbwHdLxW5S6J7iNsyxynPSWa
   const DB={ collection(col){ return {
     onSnapshot(cb,err){ listeners[col]=listeners[col]||[]; listeners[col].push({cb,err}); AUTH.then(()=>{ poll(col); setInterval(()=>poll(col),20000); }); return ()=>{}; },
     doc(id){ return { async set(data){ await AUTH; await api('set',{collection:col,id,data}); } }; },
+    async list(){ await AUTH; const j=await api('list',{collection:col}); return j.docs; },
     async setMany(items){ await AUTH; let n=0, denied=[], msg='', legacy=false; // ส่งเป็นชุด (รับล็อกฝั่งเซิร์ฟเวอร์ครั้งเดียวต่อชุด) ถ้าเซิร์ฟเวอร์ยังเป็นรุ่นเก่า ให้ส่งทีละรายการแบบเรียงลำดับ
       for(let i=0;i<items.length;i+=100){ const part=items.slice(i,i+100);
         try{ const j=await api('setMany',{collection:col,items:part}); n+=j.saved||0; if(j.denied&&j.denied.length){ denied=denied.concat(j.denied); msg=j.denyMsg||msg; } }
@@ -759,7 +760,11 @@ async function saveAll(){
     if(items.length){
       const r=await DB.collection('counts').setMany(items), bad=new Set(r.denied);
       if(r.saved+bad.size!==items.length) throw new Error('server saved '+r.saved+' of '+items.length);
-      items.forEach(it=>{ if(!bad.has(it.id) && DIRTY.get(it.id)===it.data) DIRTY.delete(it.id); });
+      let unverified=new Set();   // ตรวจซ้ำกับเซิร์ฟเวอร์ว่ามีข้อมูลที่เพิ่งบันทึกจริง (กันกรณีตอบ ok แต่ไม่ได้เก็บ)
+      try{ const docs=await DB.collection('counts').list(), srv=new Map(docs.map(d=>[d.id,d.data])), nn=x=>(x==null||x===''||!isFinite(Number(x)))?null:Number(x);
+        items.forEach(it=>{ if(bad.has(it.id)) return; const d=srv.get(it.id); if(!d||nn(d.j18)!==nn(it.data.j18)||nn(d.real)!==nn(it.data.real)) unverified.add(it.id); }); }catch(e){ unverified=new Set(); }
+      items.forEach(it=>{ if(!bad.has(it.id) && !unverified.has(it.id) && DIRTY.get(it.id)===it.data) DIRTY.delete(it.id); });
+      if(unverified.size){ updSaveBtn(); setSave('เซิร์ฟเวอร์ตอบรับแต่ไม่พบข้อมูลที่บันทึก '+unverified.size+' รายการ (ข้อมูลที่กรอกยังอยู่ ลองกดบันทึกอีกครั้ง หากยังเป็นเหมือนเดิมให้แจ้งผู้ดูแลตรวจ Apps Script)','warn'); return; }
       if(bad.size){ updSaveBtn(); setSave((r.saved?'บันทึกแล้ว '+r.saved+' รายการ แต่ ':'')+bad.size+' รายการบันทึกไม่ได้: '+r.msg+(r.legacy?' [เซิร์ฟเวอร์ Apps Script ยังเป็นรุ่นเก่า ต้อง Deploy Code.gs ใหม่ แล้วลองอีกครั้ง]':'')+(blockMsg?' · '+blockMsg:''),'warn'); return; }   // ถ้าแก้ซ้ำระหว่างบันทึก ยังค้างเป็นรายการแก้ไข
     }
     updSaveBtn();
